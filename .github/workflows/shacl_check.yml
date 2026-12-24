@@ -1,0 +1,57 @@
+name: Check SHACL files
+
+on:
+  pull_request:
+  push:
+    branches: [cgmes-v2-4]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  JENA_VERSION: 6.4.0
+  JENA_SHA512: 3b4a22a755b19dea841ee2b7ab59c62d32bd9a458a2fedbda29911b11cb64ed8c4752627448da738497ad902c0068fb81097bb6cbb8ce7a4509dedc02bfefa90
+  # commit of https://github.com/w3c/data-shapes
+  W3C_COMMIT: 81ce3541fe862689146945a6b65abb50f60f2b00
+
+jobs:
+  shacl-shacl:
+    name: W3C SHACL-SHACL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Get Apache Jena and the W3C shapes
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -sSfL --retry 3 -o jena.tar.gz "https://repo1.maven.org/maven2/org/apache/jena/apache-jena/$JENA_VERSION/apache-jena-$JENA_VERSION.tar.gz"
+          echo "$JENA_SHA512  jena.tar.gz" | sha512sum --check
+          tar xzf jena.tar.gz
+          # Without the import of the SHACL vocabulary: Jena would download it again for every file.
+          curl -sSfL --retry 3 "https://raw.githubusercontent.com/w3c/data-shapes/$W3C_COMMIT/shacl12-vocabularies/shacl-shacl.ttl" \
+            | sed '/^ *owl:imports <http:\/\/www.w3.org\/ns\/shacl#> ;$/d' > shacl-shacl.ttl
+
+      - name: Validate every SHACL file
+        run: |
+          check() {
+            report=$("$RUNNER_TEMP/apache-jena-$JENA_VERSION/bin/shacl" validate --text --shapes "$RUNNER_TEMP/shacl-shacl.ttl" --data "$1" 2>&1) && return
+            report=$(grep -vE '^\s+at |Cycle detected' <<< "$report")
+            report=${report//%/%25}
+            echo "::error file=$1,title=Not valid SHACL::${report//$'\n'/%0A}"
+            return 1
+          }
+          export -f check
+          find . \( -path '*/SHACL/*' -o -name '*SHACL*' \) \( -name '*.ttl' -o -name '*.rdf' \) -printf '%P\n' | sort > "$RUNNER_TEMP/files"
+          echo "$(wc -l < "$RUNNER_TEMP/files") SHACL files"
+          xargs -d '\n' -P 4 -I{} bash -c 'check "$1"' _ {} < "$RUNNER_TEMP/files"
